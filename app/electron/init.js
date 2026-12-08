@@ -295,7 +295,7 @@ try {
     ipcMain.handle('dialog:showMessageBox', (event, options) => dialog.showMessageBox(MainWin, options));
 
     ipcMain.on('window:minimize', () => { if (MainWin) MainWin.minimize(); });
-    ipcMain.on('window:maximize', () => { if (MainWin) MainWin.maximize(); });
+    ipcMain.on('window:maximize', () => { if (MainWin) MainWin.isMaximized() ? MainWin.unmaximize() : MainWin.maximize(); });
     ipcMain.on('window:unmaximize', () => { if (MainWin) MainWin.unmaximize(); });
     ipcMain.on('window:close', () => { if (MainWin) MainWin.close(); });
     ipcMain.handle('window:isMaximized', () => MainWin ? MainWin.isMaximized() : false);

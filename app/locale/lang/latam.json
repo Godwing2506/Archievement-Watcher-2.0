@@ -245,6 +245,7 @@
         "Carpetas personalizadas y lista negra",
         "Registro local de desbloqueos (notificaciones y progreso)",
         "Cachés de usuario Steam / Uplay",
+        "Biblioteca de juegos (nombres, imágenes y logros) para seguir viéndolos aunque no estén instalados",
         "Tiempo de juego registrado por Achievement Watcher (registro de Windows)"
       ],
       "excludes": [

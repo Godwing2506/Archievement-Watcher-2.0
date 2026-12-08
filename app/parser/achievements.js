@@ -8,6 +8,7 @@ const rpcs3 = require(path.join(appPath,"parser/rpcs3.js"));
 const greenluma = require(path.join(appPath,"parser/greenluma.js"));
 const userDir = require(path.join(appPath,"parser/userDir.js"));
 const manualGames = require(path.join(appPath,"parser/manualGames.js"));
+const library = require(path.join(appPath,"parser/library.js"));
 const blacklist = require(path.join(appPath,"parser/blacklist.js"));
 const watchdog = require(path.join(appPath,"parser/watchdog.js"));
 const emulators = require(path.join(appPath,"parser/emulators.js"));
@@ -123,14 +124,6 @@ async function discover(source, callbackProgress = () => {}) {
       if (location) entry.data = { ...entry.data, ...location };
     }));
     data = data.concat(manualEntries);
-    
-    //AppID Blacklisting
-    try{  
-        let exclude = await blacklist.get();
-        data = data.filter(appid => { return !exclude.some((id) => id == appid.appid) });   
-    }catch(err){
-        debug.error(err);
-    }
 
     return data;
 
@@ -224,6 +217,7 @@ async function readLocalRoot(appid, game, option) {
   if (t === "rpcs3") return await rpcs3.getAchievements(appid.data.path, game.achievement.total);
   if (t === "lumaplay") return uplay.getAchievementsFromLumaPlay(appid.data.root, appid.data.path);
   if (t === "cached") return await watchdog.getAchievements(appid.appid);
+  if (t === "cache") return {}; // rescued from cache: no local files left to read
   throw "Not yet implemented";
 }
 
@@ -281,6 +275,37 @@ module.exports.makeList = async(option, callbackProgress = ()=>{}) => {
 
       let appidList = await discover(option.achievement_source, callbackProgress);
 
+      // Library snapshot: restore games saved in a previous backup that are no
+      // longer present on disk (uninstalled game, reinstalled app or new PC).
+      const librarySnapshot = await library.load(remote.app.getPath('userData'));
+      const seenIds = new Set(appidList.map((entry) => String(entry.appid)));
+      for (const appid of Object.keys(librarySnapshot)) {
+        if (seenIds.has(String(appid))) continue;
+        seenIds.add(String(appid));
+        appidList.push({ appid: appid, source: "Library", data: { type: "library" } });
+      }
+
+      // Cache rescue: games whose achievement definitions are still cached
+      // (schema / metadata cache) but that are not installed anymore.
+      try {
+        const cachedIds = await library.cachedAppIds(remote.app.getPath('userData'), option.achievement.lang);
+        for (const appid of cachedIds) {
+          if (seenIds.has(String(appid))) continue;
+          seenIds.add(String(appid));
+          appidList.push({ appid: appid, source: "Cache", data: { type: "cache" } });
+        }
+      } catch (err) {
+        debug.error(err);
+      }
+
+      //AppID Blacklisting (applies to disk, manual, library and cache entries)
+      try {
+        const exclude = await blacklist.get();
+        appidList = appidList.filter((entry) => !exclude.some((id) => id == entry.appid));
+      } catch (err) {
+        debug.error(err);
+      }
+
       debug.log(`[DIAG] Discovered ${appidList.length} game(s). Types: ${appidList.map(a => `${a.appid}(${a.data.type})`).join(", ")}`);
 
       if (appidList.length > 0) {
@@ -290,6 +315,11 @@ module.exports.makeList = async(option, callbackProgress = ()=>{}) => {
 
         // Phase A (parallel, bounded): schema + local achievement data for every discovered entry
         const settled = await allSettledLimited(appidList, CONCURRENCY, async (appid) => {
+          if (appid.data && appid.data.type === "library") {
+            const stored = librarySnapshot[String(appid.appid)];
+            if (!stored) throw new Error("Library snapshot entry missing");
+            return { game: library.clone(stored), root: null, restored: true };
+          }
           const game = await loadSchema(appid, option, schemaPromises);
           let root = {};
           try {
@@ -310,6 +340,14 @@ module.exports.makeList = async(option, callbackProgress = ()=>{}) => {
             return;
           }
           try {
+            if (res.value.restored) {
+              // Game comes from the saved library snapshot: no disk files to read
+              const game = res.value.game;
+              game.data = Object.assign({}, game.data, { type: "library" });
+              game.notifyToast = "no";
+              result.push(game);
+              return;
+            }
             let { game, root } = res.value;
             let isDuplicate = false;
             if (option.achievement.mergeDuplicate) {
@@ -317,10 +355,15 @@ module.exports.makeList = async(option, callbackProgress = ()=>{}) => {
               if (existing) { game = existing; isDuplicate = true; }
             }
 
+            if (appid.data.type === "cache" && (!game.achievement || game.achievement.total === 0)) {
+              debug.log(`[${appid.appid}] Cache rescue has no achievement schema > SKIPPING`);
+              return;
+            }
+
             if (appid.data && appid.data.type === "steamAPI" && appid.data.userID && appid.data.userID.id) {
               steamPollList.push({ appid: String(appid.appid), steamId64: String(appid.data.userID.id) });
             }
-            if ((appid.data.type === "manual" || !option.achievement.mergeDuplicate) && appid.source) {
+            if ((appid.data.type === "manual" || appid.data.type === "cache" || !option.achievement.mergeDuplicate) && appid.source) {
               game.source = appid.source;
             }
             if (game.achievement.total === 0) debug.log(`[DIAG] [${appid.appid}] Schema has 0 achievements (no API key or store fallback?)`);
@@ -368,6 +411,18 @@ module.exports.makeList = async(option, callbackProgress = ()=>{}) => {
     }
 
     callbackProgress(100);
+
+    // Persist the full library (name, images, achievement data and state) so a
+    // backup can restore games that are no longer installed on disk. Only save
+    // when something was found, so a failed/empty scan can't wipe the snapshot.
+    if (result.length > 0) {
+      try {
+        await library.save(remote.app.getPath('userData'), result);
+      } catch (e) {
+        debug.warn('Could not save library snapshot: ' + (e && e.message));
+      }
+    }
+
     return result;
       
   }catch(err) {
@@ -379,6 +434,7 @@ module.exports.makeList = async(option, callbackProgress = ()=>{}) => {
 /** Folders to watch for a game (all merged sources). Registry / API based sources have no folder. */
 module.exports.getWatchPaths = (game) => {
   if (!game || !game.data) return [];
+  if (game.data.type === "library") return [];
   const sources = (game.data.sources && game.data.sources.length) ? game.data.sources : [game.data];
   const out = new Set();
   for (const s of sources) {

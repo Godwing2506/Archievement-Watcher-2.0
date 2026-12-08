@@ -250,6 +250,7 @@
         "Custom folders and blacklist",
         "Local unlock records used for notifications and progress",
         "Steam / Uplay user caches",
+        "Game library snapshot (names, images and achievements) so games stay visible even when they are not installed",
         "Playtime tracked by Achievement Watcher (Windows registry)"
       ],
       "excludes": [

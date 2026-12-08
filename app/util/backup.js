@@ -269,6 +269,7 @@ module.exports.describeBackupContents = () => ({
     'Carpetas personalizadas y lista negra',
     'Registro de logros desbloqueados (notificaciones y progreso local)',
     'Caché de usuario Steam / Uplay',
+    'Biblioteca de juegos (nombres, imágenes y logros) para verlos aunque no estén instalados',
     'Tiempo de juego registrado en Windows (registro)'
   ],
   excludes: [
